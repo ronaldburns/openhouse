@@ -2214,7 +2214,7 @@ void Ui::SelfUpdatePage() {
     Wrapped(job_.Error().c_str());
     if (BigButton(TR("Try again"))) job_.Reset();
     ImGui::SameLine();
-    if (BigButton(TR("Open releases page"))) OpenInFileManager(Path("https://github.com/YusufOzmen01/openhouse/releases/latest"));
+    if (BigButton(TR("Open releases page"))) OpenInFileManager(Path("https://github.com/ronaldburns/openhouse/releases/latest"));
     Back(Page::Home);
     return;
   }

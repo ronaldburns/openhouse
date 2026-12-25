@@ -72,7 +72,7 @@ BuildOrder CompareBuilds(const std::string& a, const std::string& b, Get get) {
   std::string tag = ca.empty() ? a : b;                  // the release side, when there is one
   if (!tag.empty() && tag[0] != 'v' && tag[0] != 'V') tag = "v" + tag;
   const std::string from = ca.empty() ? tag : ca, to = cb.empty() ? tag : cb;
-  const std::string json = get("/repos/YusufOzmen01/openhouse/compare/" + from + "..." + to);
+  const std::string json = get("/repos/ronaldburns/openhouse/compare/" + from + "..." + to);
   const size_t key = json.find("\"status\"");
   if (key == std::string::npos) return BuildOrder::Unknown;
   const size_t colon = json.find(':', key);

@@ -1,5 +1,5 @@
 // Asks GitHub for the latest openhouse release, on a thread of its own (the same request as
-// update-checker: api.github.com/repos/YusufOzmen01/openhouse/releases/latest). Off with
+// update-checker: api.github.com/repos/ronaldburns/openhouse/releases/latest). Off with
 // OPENHOUSE_NO_UPDATE_CHECK, as there.
 #pragma once
 #include <atomic>
@@ -27,7 +27,7 @@ class UpdateCheck {
   // Same version, and GitHub couldn't say whether this build's commit is older (a local commit).
   bool Unknown() const { return unknown_; }
 
-  static constexpr const char* kReleasesPage = "https://github.com/YusufOzmen01/openhouse/releases/latest";
+  static constexpr const char* kReleasesPage = "https://github.com/ronaldburns/openhouse/releases/latest";
   static void OpenReleasesPage();
   // The latest release's own page (Latest()), or the releases page before the check is done.
   void OpenLatestRelease() const;

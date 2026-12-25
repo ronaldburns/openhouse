@@ -27,7 +27,7 @@ struct FakeGithub {
   }
 };
 std::string Compare(const std::string& from, const std::string& to) {
-  return "/repos/YusufOzmen01/openhouse/compare/" + from + "..." + to;
+  return "/repos/ronaldburns/openhouse/compare/" + from + "..." + to;
 }
 std::string Status(const std::string& s) { return "{\"url\":\"x\",\"status\": \"" + s + "\",\"ahead_by\":1}"; }
 
