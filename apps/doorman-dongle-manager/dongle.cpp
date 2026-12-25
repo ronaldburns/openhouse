@@ -1516,20 +1516,31 @@ void Dongle::UpdateRadio(int slot, std::string image, uint32_t version, std::fun
     const auto keyOther = [&] { std::lock_guard l(mutex_); return slot >= 0 && slot < int(state_.slots.size()) && state_.slots[size_t(slot)].key == 4; };
     const char* const keyError = TR("it's paired with another dongle's key: pair it again, then it updates");
     if (keyOther()) { if (done) done(false, keyError); return; }
-    auto r = AirRequest(slot, 'Y', "");
-    if (r.size() < 3 || r[2]) { if (done) done(false, keyOther() ? keyError : TR("the device didn't answer (is it on?)")); return; }
-    constexpr size_t kBlock = 48;
-    for (size_t off = 0; off < image.size(); off += kBlock) {
-      const std::string block = image.substr(off, kBlock);
-      std::string payload(4, '\0');
-      for (int b = 0; b < 4; ++b) payload[size_t(b)] = char(off >> (8 * b));
-      const uint32_t end = uint32_t(off + block.size());
-      r = AirRequest(slot, 'Z', payload + block, [&](const std::vector<uint8_t>& fr) {
-        return fr.size() >= 7 && (fr[2] != 0 || Rd32(fr.data() + 3) == end);
-      });
-      if (r.size() < 3 || r[2]) { if (done) done(false, "sending failed at byte " + std::to_string(off) + " (weak signal?); its radio is unchanged"); return; }
-      if (progress) progress(float(end) / float(image.size()));
+    std::vector<uint8_t> r;
+    const auto send = [&]() -> std::string {
+      r = AirRequest(slot, 'Y', "");
+      if (r.size() < 3 || r[2]) return keyOther() ? keyError : TR("the device didn't answer (is it on?)");
+      constexpr size_t kBlock = 48;
+      for (size_t off = 0; off < image.size(); off += kBlock) {
+        const std::string block = image.substr(off, kBlock);
+        std::string payload(4, '\0');
+        for (int b = 0; b < 4; ++b) payload[size_t(b)] = char(off >> (8 * b));
+        const uint32_t end = uint32_t(off + block.size());
+        r = AirRequest(slot, 'Z', payload + block, [&](const std::vector<uint8_t>& fr) {
+          return fr.size() >= 7 && (fr[2] != 0 || Rd32(fr.data() + 3) == end);
+        });
+        if (r.size() < 3 || r[2]) return "sending failed at byte " + std::to_string(off) + " (weak signal?); its radio is unchanged";
+        if (progress) progress(float(end) / float(image.size()));
+      }
+      return {};
+    };
+    std::string error = send();
+    for (int retry = 0; retry < 2 && !error.empty() && !keyOther() && alive_ && !stop_; ++retry) {
+      const double until = Now() + 3;
+      while (Now() < until && alive_ && !stop_) ReadPending(20);
+      error = send();
     }
+    if (!error.empty()) { if (done) done(false, error); return; }
     int sends = 0;
     r = AirRequest(slot, '[', sig, nullptr, 4, &sends);
     // A '[' sent more than once doesn't say whether it committed: its answer can be lost on the way back, and an

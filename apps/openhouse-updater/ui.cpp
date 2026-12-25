@@ -162,7 +162,7 @@ void Ui::Poll(double now) {
   // --auto: every dongle with something to update starts once the dongles and the driver had a moment to
   // show up (devices that are off aren't waited for). After that, a device turned on later with an old
   // radio (or a dongle plugged in) starts too, in this window: once each.
-  if (options_.automatic && now - startT_ > 2) {
+  if (options_.automatic && now - startT_ > 5) {
     const bool first = !autoStarted_;
     autoStarted_ = true;
     int devices = 0;
@@ -177,7 +177,7 @@ void Ui::Poll(double now) {
         int& last = lastKey_[tried];
         if (last == 4 && (key == 3 || key == 5)) autoTried_.erase(tried);
         if (v.state.slots[size_t(d.slot)].active) last = key;
-        if (d.outdated && d.on && !run.radios.count(d.slot) && autoTried_.insert(tried).second) slots.push_back(d.slot);
+        if (d.outdated && d.ready && !run.radios.count(d.slot) && autoTried_.insert(tried).second) slots.push_back(d.slot);
       }
       const bool dongle = v.firmwareOld && v.canUpdateHere && autoTried_.insert(serial).second;
       if (first && (dongle || !slots.empty())) {
@@ -258,6 +258,9 @@ void Ui::Refresh(double now) {
         if (!r->second.connected.empty() && names.count(r->second.connected)) d.name = names[r->second.connected];
         if (r->second.update != "none") { d.update = r->second.update; d.progress = r->second.updateProgress; d.error = r->second.updateError; }
       }
+      const std::string key = st.serial + "/" + s.pairId;
+      if (d.on) d.ready = now - onSince_.try_emplace(key, now).first->second > 3;
+      else onSince_.erase(key);
       // the name: the one known now is remembered (by the radio's pair id), for when it's off
       if (!s.pairId.empty()) {
         if (!d.name.empty()) RememberName(s.pairId, d.name);
@@ -525,7 +528,7 @@ void Ui::StartRun(DongleView& v, bool ask, bool automatic) {
   for (const auto& d : v.devices) {
     // Off with an old (or unknown) radio: waits for it to be turned on. Not when it started on its own: a device
     // that's off updates once it connects (then it starts again), the dongle doesn't wait for it.
-    if (automatic && !d.on) continue;
+    if (automatic && !d.ready) continue;
     if (d.outdated || (!d.on && !d.radio)) {
       run.radios.insert(d.slot);
       StartRadio(v, d.slot);
@@ -545,7 +548,7 @@ void Ui::AdvanceRuns(double now) {
         std::lock_guard lock(*jobMutex_);
         j = radioJobs_[v.state.serial][size_t(d.slot)];
       }
-      if (j.state == "waiting" && d.on && !DriverRunning()) StartRadio(v, d.slot);
+      if (j.state == "waiting" && d.ready && !DriverRunning()) StartRadio(v, d.slot);
       if (j.state == "turnOn") {
         std::lock_guard lock(*jobMutex_);
         auto& live = radioJobs_[v.state.serial][size_t(d.slot)];
