@@ -5,6 +5,7 @@
 #include "platform/platform.hpp"
 
 #include <imgui.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -321,6 +322,14 @@ void Ui::LoadNames() {
   std::string line;
   while (std::getline(in, line))
     if (const size_t t = line.find('\t'); t != std::string::npos && t + 1 < line.size()) names_[line.substr(0, t)] = line.substr(t + 1);
+  std::ifstream manager(fs::u8path(lh::platform::ConfigDirectory() + "/dongle.json"));
+  const auto j = nlohmann::json::parse(manager, nullptr, false);
+  const auto devices = j.is_object() ? j.value("devices", nlohmann::json::object()) : nlohmann::json::object();
+  if (!devices.is_object()) return;
+  for (const auto& [id, d] : devices.items()) {
+    const std::string nickname = d.value("nickname", ""), model = d.value("model", "");
+    if (!nickname.empty() || !model.empty()) names_.try_emplace(id, nickname.empty() ? model : nickname);
+  }
 }
 void Ui::RememberName(const std::string& pairId, const std::string& name) {
   if (name.find_first_of("\t\n") != std::string::npos) return;
