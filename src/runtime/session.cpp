@@ -566,7 +566,7 @@ class SessionImpl final : public Session, public InputSinkBase {
   bool Enabled(const DeviceId& id) const { return !disabled_.count(id); }
   void CollectLogs(Device* d);
   void MaybeSave();
-  void ResetRoomLocked(const std::string& why);
+  void ResetRoomLocked(const std::string& why, bool forget = true);
   bool LightMovedLockedBase(const RoomSolveOutput& out);
   std::map<uint32_t, int> lightStrikes_;  // LightMovedLockedBase: solves in a row that moved it
   std::map<uint32_t, double> lightCooldown_;  // and until when (now_) it doesn't again
@@ -1472,6 +1472,7 @@ void SessionImpl::Process(const DeviceId& id, Device& d) {
   }
   if (newIdentity) PushIdentities();
   for (const auto& [config, dynamic] : decoded) ObserveBaseConfig(id, config, dynamic);
+  if (room_.TakeNewRoom()) ResetRoomLocked("base stations were moved", false);
   room_.SetClock(now_);
   d.tracker->Process();
   if (!options_.replayHostHead.empty()) {
@@ -2888,10 +2889,10 @@ void SessionImpl::ResetRoom() {
   ResetRoomLocked("reset requested");
 }
 
-void SessionImpl::ResetRoomLocked(const std::string& why) {
+void SessionImpl::ResetRoomLocked(const std::string& why, bool forget) {
   // Every room goes, and with it everything learned against it: keyframes, solves in
   // flight, and each device's filter (its base frames and alt-base relationships).
-  room_.ForgetAll();
+  if (forget) room_.ForgetAll();
   keyframes_.Clear();
   lastSolved_.clear();
   solveInterval_ = 1.0;

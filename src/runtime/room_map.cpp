@@ -105,6 +105,7 @@ bool RoomMap::Load(const std::string& path, std::string* error) {
       room.id = r.at("id").get<std::string>();
       room.source = r.value("source", "lh");
       room.updated = r.value("updated", 0.0);
+      room.stale = r.value("stale", false);
       for (const auto& b : r.at("bases")) {
         RoomBase base;
         base.serial = b.at("serial").get<uint32_t>();
@@ -121,6 +122,10 @@ bool RoomMap::Load(const std::string& path, std::string* error) {
         // of replacing it at once.
         base.solved = !base.origin && base.observations >= 30;
         if (b.contains("resetCount")) base.resetCount = b.at("resetCount").get<int>();
+        if (b.contains("gravity")) {
+          const auto g = b.at("gravity").get<std::array<double, 3>>();
+          base.gravity = Eigen::Vector3d(g[0], g[1], g[2]).normalized();
+        }
         room.bases[base.serial] = base;
       }
       // Learned with other device model scales (1.0.2 and before applied none: a Vive headset
@@ -206,9 +211,11 @@ bool RoomMap::Save(const std::string& path, std::string* error) const {
                    {"observations", b.observations}, {"origin", b.origin}};
         if (b.origin) jb["levelSamples"] = b.levelSamples;
         if (b.resetCount) jb["resetCount"] = *b.resetCount;
+        if (b.gravity) jb["gravity"] = {b.gravity->x(), b.gravity->y(), b.gravity->z()};
         bases.push_back(jb);
       }
       rooms.push_back({{"id", room.id}, {"source", room.source}, {"updated", room.updated}, {"modelScale", room.modelScale}, {"bases", bases}});
+      if (room.stale) rooms.back()["stale"] = true;
     }
     json configs = json::array();
     for (const auto& [serial, c] : configs_) {
@@ -371,51 +378,41 @@ void RoomMap::OnBaseSeen(const BaseConfig& config, const BaseDynamicState& dynam
       (dynamic.sobChannel >= 0 && previousConfig->second.second.sobChannel != dynamic.sobChannel))
     dirty_ = true;
   const bool firstSighting = !seenResetCount_.count(serial);
-  std::optional<Eigen::Vector3d> saved;  // the gravity this base had when the room was saved
   if (firstSighting && previousConfig != configs_.end()) {
     const auto& g = previousConfig->second.second.accelDir;
     if (Eigen::Vector3d(g[0], g[1], g[2]).norm() > 0.5) {
-      saved = Eigen::Vector3d(g[0], g[1], g[2]).normalized();
+      savedGravity_[serial] = Eigen::Vector3d(g[0], g[1], g[2]).normalized();
       if (!keptGravity_.count(serial)) keptGravity_[serial] = g;
     }
   }
+  const bool firstHeard = !dynamic.cached && heard_.insert(serial).second;
+  std::optional<Eigen::Vector3d> saved;  // the gravity this base had when the room was saved
+  if (const auto known = savedGravity_.find(serial); firstHeard && known != savedGravity_.end()) saved = known->second;
   const int lastChannel = previousConfig != configs_.end() ? previousConfig->second.second.sobChannel : -1;
   configs_[serial] = {config, dynamic};
   if (dynamic.sobChannel < 0) configs_[serial].second.sobChannel = lastChannel;  // seen without one: keep the last
   const int resetCount = dynamic.sysUnlockCount;
   seenResetCount_[serial] = resetCount;
-  CheckAccel(serial, dynamic, saved ? &*saved : nullptr);
+  CheckAccel(serial, dynamic, firstSighting && saved ? &*saved : nullptr);
 
   const double now = HostNow();
   lastSeen_[serial] = now;
   // Choose the room when a base first shows up, and whenever one the active room doesn't have
   // is seen: walking from one room into another, the second room's bases are already known
   // this session, and with first sightings alone the first room was kept for good.
-  if (!firstSighting && (active_ < 0 || rooms_[size_t(active_)].bases.count(serial))) return;
+  if (!firstSighting && !firstHeard && (active_ < 0 || rooms_[size_t(active_)].bases.count(serial))) return;
   if (!SwitchRoomFor(serial, now) && active_ < 0) {
-    Room room;
-    room.source = "lh";
-    room.id = "room-" + std::to_string(int64_t(Now()));
-    room.updated = Now();
-    rooms_.push_back(room);
-    active_ = int(rooms_.size()) - 1;
+    const Room& room = AddRoom();
     Log("Created new room " + room.id + " (no stored room contains base " + Hex(serial) + ")");
     Changed();
   }
   if (auto* room = ActiveRoom()) {
     auto found = room->bases.find(serial);
-    if (found != room->bases.end() && found->second.origin && !frozen_ && LevelOrigin(*room, found->second, dynamic)) {
-      Room fresh;
-      fresh.source = "lh";
-      fresh.id = "room-" + std::to_string(int64_t(Now()));
-      fresh.updated = Now();
-      rooms_.push_back(fresh);
-      active_ = int(rooms_.size()) - 1;
-      solvedTarget_.clear();
-      keptGravity_.clear();  // a new room: its bases are learned where they are now
-      Log("Created new room " + fresh.id);
-      Changed();
-    }
+    if (firstHeard && found != room->bases.end() && found->second.origin && !frozen_ &&
+        LevelOrigin(*room, found->second, dynamic, saved ? &*saved : nullptr))
+      StartNewRoom();
+    else if (firstHeard && found != room->bases.end() && found->second.origin && !frozen_ && !found->second.gravity)
+      found->second.gravity = LiveGravity(serial);
   }
   // The reset count (OOTX sys_unlock_count) counts rotor locks since power-up: it
   // changes on every power cycle or wake from standby, moved or not. Nothing is
@@ -455,10 +452,11 @@ int RoomMap::VisibleIn(const Room& room, double now) const {
 }
 
 bool RoomMap::SwitchRoomFor(uint32_t serial, double now) {
+  if (startedOver_ && Empty()) return false;
   if (active_ >= 0 && (rooms_[size_t(active_)].bases.contains(serial) || VisibleIn(rooms_[size_t(active_)], now) > 0)) return false;
   int best = -1, bestVisible = 0;
   for (size_t i = 0; i < rooms_.size(); ++i) {
-    if (!rooms_[i].bases.contains(serial)) continue;
+    if (rooms_[i].stale || !rooms_[i].bases.contains(serial)) continue;
     const int visible = VisibleIn(rooms_[i], now);
     if (best < 0 || visible > bestVisible || (visible == bestVisible && rooms_[i].updated > rooms_[size_t(best)].updated)) {
       best = int(i);
@@ -472,13 +470,27 @@ bool RoomMap::SwitchRoomFor(uint32_t serial, double now) {
   return true;
 }
 
-// Once a session, when the origin is first seen: its own accelerometer (OOTX) against
+namespace {
+constexpr double kMoveFloor = 0.05;                     // m: closer than this is never a move
+constexpr double kMoveRotFloor = 0.5 * kRadiansPerDegree;
+constexpr double kMoveSigmas = 5.0;
+constexpr double kLockedTurnMax = 3 * kRadiansPerDegree;  // LightMovedLockedBase's kBigTurn: past it the base moved
+constexpr double kRelearnVariance = 3 * 0.02 * 0.02;    // a solve this confident re-places a bumped base
+constexpr double kBumpRad = 1.2 * kRadiansPerDegree; // accelerometer turn: 2-3 counts of its 1/127
+// Against the gravity saved by an earlier session: the reference followed the base's thermal drift
+// while it ran warm, and a base just woken from standby reads cold. A 1.3 deg difference on the first
+// frames re-learned a base at every first start (back after a SteamVR restart); a base moved while
+// nothing ran turns far more.
+constexpr double kBumpSavedRad = 2.5 * kRadiansPerDegree;
+}  // namespace
+
+// Once a session, when the origin is first heard: its own accelerometer (OOTX) against
 // the room's level. A stored room (imported from SteamVR, or saved by an earlier
 // session) keeps the tilt the origin had then. More than kStaleRad off, the origin was
 // turned since (remounted, stood upright on a desk, ...) and the stored layout around
 // it is stale too: true, and the caller learns a new room. A new reset count on the
 // origin means the others' places relative to it are suspect: they are relearned.
-bool RoomMap::LevelOrigin(Room& room, RoomBase& origin, const BaseDynamicState& dynamic) {
+bool RoomMap::LevelOrigin(Room& room, RoomBase& origin, const BaseDynamicState& dynamic, const Eigen::Vector3d* saved) {
   // Below this the base's accelerometer is not better than the stored level: Valve's
   // accelerometers are off by a few degrees (live: 2.6 deg, undone by the devices'
   // own gravity a second later, a 17 cm jump of every device). Gross moves only.
@@ -495,6 +507,8 @@ bool RoomMap::LevelOrigin(Room& room, RoomBase& origin, const BaseDynamicState& 
   const Eigen::Vector3d upWorld = origin.worldFromBase.rotation() * up.normalized();
   const double off = std::acos(std::clamp(upWorld.y(), -1.0, 1.0));
   if (off <= kStaleRad) return false;
+  if (origin.gravity) saved = &*origin.gravity;
+  if (saved && std::acos(std::clamp(saved->dot(up.normalized()), -1.0, 1.0)) <= kBumpSavedRad) return false;
   // Live, lhbs: A101B835 upright one day, tilted 50-60 deg on others. Re-levelling
   // kept the stale layout, and every device fought it (the headset reset every 4 s and
   // flew between bases). The stored room is kept, unused.
@@ -567,6 +581,7 @@ bool RoomMap::EstablishOrigin(uint32_t serial, const std::array<double, 2>& tilt
   base.rotationVariance = tiltVariance;
   base.observations = 1;
   if (seenResetCount_.count(serial)) base.resetCount = seenResetCount_[serial];
+  base.gravity = LiveGravity(serial);
   room->bases[serial] = base;
   char text[160];
   std::snprintf(text, sizeof text, "Setting %08X as the origin of room %s (pitch %.2f deg roll %.2f deg)", serial,
@@ -692,20 +707,6 @@ uint32_t RoomMap::Origin() const {
       if (b.origin) return serial;
   return 0;
 }
-
-namespace {
-constexpr double kMoveFloor = 0.05;                     // m: closer than this is never a move
-constexpr double kMoveRotFloor = 0.5 * kRadiansPerDegree;
-constexpr double kMoveSigmas = 5.0;
-constexpr double kLockedTurnMax = 3 * kRadiansPerDegree;  // LightMovedLockedBase's kBigTurn: past it the base moved
-constexpr double kRelearnVariance = 3 * 0.02 * 0.02;    // a solve this confident re-places a bumped base
-constexpr double kBumpRad = 1.2 * kRadiansPerDegree; // accelerometer turn: 2-3 counts of its 1/127
-// Against the gravity saved by an earlier session: the reference followed the base's thermal drift
-// while it ran warm, and a base just woken from standby reads cold. A 1.3 deg difference on the first
-// frames re-learned a base at every first start (back after a SteamVR restart); a base moved while
-// nothing ran turns far more.
-constexpr double kBumpSavedRad = 2.5 * kRadiansPerDegree;
-}  // namespace
 
 bool RoomMap::FarOff(uint32_t serial, const Eigen::Isometry3d& pose, double pv, double rv) const {
   const RoomBase* b = Base(serial);
@@ -834,6 +835,7 @@ void RoomMap::ApplyOriginSolved(const Eigen::Isometry3d& pose, double pv, int ke
                   serial, dp * 1000, dr * kDegreesPerRadian, keyframes, std::sqrt(pv / 3) * 1000);
     Log(text);
     b.worldFromBase = pose;
+    b.gravity = LiveGravity(serial);
     keptGravity_.erase(serial);
     originRelearn_ = false;
     ++originEpoch_;
@@ -1142,8 +1144,54 @@ void RoomMap::ResetActive() {
   }
 }
 
+std::optional<Eigen::Vector3d> RoomMap::LiveGravity(uint32_t serial) const {
+  const auto found = configs_.find(serial);
+  if (found == configs_.end() || !heard_.contains(serial)) return std::nullopt;
+  const auto& g = found->second.second.accelDir;
+  const Eigen::Vector3d up(g[0], g[1], g[2]);
+  if (up.norm() < 0.5) return std::nullopt;
+  return up.normalized();
+}
+
+const Room& RoomMap::AddRoom() {
+  Room room;
+  room.source = "lh";
+  int64_t made = int64_t(Now());
+  do room.id = "room-" + std::to_string(made++);
+  while (std::any_of(rooms_.begin(), rooms_.end(), [&](const Room& r) { return r.id == room.id; }));
+  room.updated = Now();
+  rooms_.push_back(room);
+  active_ = int(rooms_.size()) - 1;
+  startedOver_ = false;
+  return rooms_.back();
+}
+
+void RoomMap::StartNewRoom() {
+  if (Room* room = ActiveRoom()) room->stale = true;
+  const Room& fresh = AddRoom();
+  startedOver_ = newRoom_ = true;
+  ++bumps_;
+  accel_.clear();
+  lastObservation_.clear();
+  relearned_.clear();
+  levelTarget_.reset();
+  levelUp_.reset();
+  levelSampleAt_ = std::numeric_limits<double>::quiet_NaN();
+  levelTime_ = advanceTime_ = levelTargetAt_ = std::numeric_limits<double>::quiet_NaN();
+  solvedTarget_.clear();
+  levelled_ = false;
+  keptGravity_.clear();
+  originRelearn_ = false;
+  ++originEpoch_;
+  Log("Created new room " + fresh.id);
+  Changed();
+}
+
 void RoomMap::ForgetAll() {
   rooms_.clear();
+  startedOver_ = newRoom_ = false;
+  savedGravity_.clear();
+  heard_.clear();
   active_ = -1;
   seenResetCount_.clear();
   lastSeen_.clear();

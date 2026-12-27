@@ -2159,6 +2159,111 @@ TEST(RoomMap, LightDoesNotGoBackToAStaleRoom) {
   std::filesystem::remove(a);
 }
 
+TEST(RoomMap, MovedOriginIsNoticedAfterItsChannelWasRecalled) {
+  RoomMap::SetClockForTest(&TestClock);
+  const auto path = (std::filesystem::temp_directory_path() / ("lh-test-moved-" + std::to_string(lh::platform::ProcessId()) + ".json")).string();
+  const auto reads = [](double degrees, bool recalled = false) {
+    BaseDynamicState d;
+    d.accelDir = {float(std::sin(degrees * kRadiansPerDegree)), float(std::cos(degrees * kRadiansPerDegree)), 0};
+    d.cached = recalled;
+    return d;
+  };
+  const auto saved = [&](double sensor) {
+    testNow += 10;
+    RoomMap room;
+    room.OnBaseSeen(Config(1), reads(sensor));
+    EXPECT_TRUE(room.EstablishOrigin(1, {0.0, 0.0}, 1e-6));
+    room.Observe("dev", 1, 2, Pose(3, 0.5, -2, 40).inverse() * room.Base(1)->worldFromBase, 1e-5, 1e-6, 0.0);
+    EXPECT_TRUE(room.Save(path));
+    testNow += 10;
+    return room.Active()->id;
+  };
+  {
+    const std::string old = saved(0);
+    RoomMap room;
+    ASSERT_TRUE(room.Load(path));
+    room.OnBaseSeen(Config(1), reads(0, true));
+    EXPECT_EQ(room.Active()->id, old);
+    EXPECT_FALSE(room.TakeNewRoom());
+    room.OnBaseSeen(Config(1), reads(12));
+    EXPECT_TRUE(room.TakeNewRoom());
+    EXPECT_FALSE(room.TakeNewRoom());
+    const std::string fresh = room.Active()->id;
+    EXPECT_NE(fresh, old);
+    for (int i = 0; i < 4; ++i) {
+      room.OnBaseSeen(Config(1), reads(12));
+      room.OnBaseSeen(Config(2), reads(0));
+      room.OnBaseLight(2);
+      EXPECT_EQ(room.Active()->id, fresh);
+      EXPECT_FALSE(room.TakeNewRoom());
+    }
+    ASSERT_TRUE(room.Save(path));
+    RoomMap closed;
+    ASSERT_TRUE(closed.Load(path));
+    EXPECT_EQ(closed.LatestRoomBases().size(), 2u);
+    ASSERT_TRUE(room.EstablishOrigin(1, TiltFromUp({std::sin(12 * kRadiansPerDegree), std::cos(12 * kRadiansPerDegree), 0}), 1e-6));
+    ASSERT_TRUE(room.Save(path));
+    RoomMap next;
+    ASSERT_TRUE(next.Load(path));
+    next.OnBaseSeen(Config(1), reads(12, true));
+    next.OnBaseSeen(Config(1), reads(12));
+    EXPECT_EQ(next.Active()->id, fresh);
+    EXPECT_FALSE(next.TakeNewRoom());
+  }
+  for (const double now : {0.0, 2.0, 6.0}) {
+    const std::string old = saved(0);
+    RoomMap room;
+    ASSERT_TRUE(room.Load(path));
+    room.OnBaseSeen(Config(1), reads(0, true));
+    for (int i = 0; i < 4; ++i) room.OnBaseSeen(Config(1), reads(now));
+    EXPECT_EQ(room.Active()->id, old) << now;
+  }
+  {
+    const std::string old = saved(9);
+    RoomMap room;
+    ASSERT_TRUE(room.Load(path));
+    room.OnBaseSeen(Config(1), reads(9, true));
+    for (int i = 0; i < 4; ++i) room.OnBaseSeen(Config(1), reads(9.5));
+    EXPECT_EQ(room.Active()->id, old) << "a sensor 9 deg off, as it was before";
+  }
+  {
+    const std::string old = saved(0);
+    {
+      RoomMap room;
+      ASSERT_TRUE(room.Load(path));
+      room.OnBaseSeen(Config(1), reads(0, true));
+      room.OnBaseSeen(Config(1), reads(0));
+      for (int i = 0; i < 4; ++i) room.OnBaseSeen(Config(1), reads(12));
+      EXPECT_EQ(room.Active()->id, old);
+      ASSERT_TRUE(room.Save(path));
+    }
+    RoomMap next;
+    ASSERT_TRUE(next.Load(path));
+    next.OnBaseSeen(Config(1), reads(12, true));
+    next.OnBaseSeen(Config(1), reads(12));
+    EXPECT_NE(next.Active()->id, old) << "knocked while running, and never placed again";
+  }
+  {
+    const std::string old = saved(0);
+    auto j = nlohmann::json::parse(ReadFile(path));
+    for (auto& r : j["rooms"])
+      for (auto& b : r["bases"]) b.erase("gravity");
+    std::ofstream(path) << j.dump();
+    RoomMap frozen;
+    ASSERT_TRUE(frozen.Load(path));
+    frozen.SetFrozen(true);
+    frozen.OnBaseSeen(Config(1), reads(0, true));
+    frozen.OnBaseSeen(Config(1), reads(15));
+    EXPECT_EQ(frozen.Active()->id, old);
+    ASSERT_TRUE(frozen.Save(path));
+    RoomMap next;
+    ASSERT_TRUE(next.Load(path));
+    EXPECT_FALSE(next.Base(1) && next.Base(1)->gravity);
+  }
+  RoomMap::SetClockForTest(nullptr);
+  std::filesystem::remove(path);
+}
+
 struct ReplayResult {
   std::vector<SessionEvent> events;
   std::map<std::string, int> valid, total;
@@ -2191,6 +2296,38 @@ ReplayResult Replay(const std::string& roomPath, const std::string& capture = kC
   result.last = session->Snapshot();
   session->Stop();
   return result;
+}
+
+TEST(SessionReplay, AMovedOriginStartsANewRoom) {
+  const std::string capture = TestCapture("lh2-five-devices");
+  const auto path = (std::filesystem::temp_directory_path() / ("lh-test-origin-" + std::to_string(lh::platform::ProcessId()) + ".json")).string();
+  std::filesystem::remove(path);
+  Replay(path, capture);
+  const auto learned = nlohmann::json::parse(ReadFile(path));
+  const auto newRooms = [&](double degrees) {
+    auto j = learned;
+    const Eigen::AngleAxisd tip(degrees * kRadiansPerDegree, Eigen::Vector3d(0.6, 0, 0.8));
+    for (auto& r : j["rooms"])
+      for (auto& b : r["bases"]) {
+        const auto q = b["pose"]["orientation"].get<std::array<double, 4>>();
+        const auto p = b["pose"]["position"].get<std::array<double, 3>>();
+        const Eigen::Quaterniond turned = Eigen::Quaterniond(tip) * Eigen::Quaterniond(q[0], q[1], q[2], q[3]);
+        const Eigen::Vector3d at = tip * Eigen::Vector3d(p[0], p[1], p[2]);
+        b["pose"]["orientation"] = {turned.w(), turned.x(), turned.y(), turned.z()};
+        b["pose"]["position"] = {at.x(), at.y(), at.z()};
+        if (!b.contains("gravity")) continue;
+        const auto g = b["gravity"].get<std::array<double, 3>>();
+        const Eigen::Vector3d was = tip * Eigen::Vector3d(g[0], g[1], g[2]);
+        b["gravity"] = {was.x(), was.y(), was.z()};
+      }
+    std::ofstream(path) << j.dump();
+    const auto result = Replay(path, capture);
+    for (const auto& [serial, valid] : result.valid) EXPECT_GT(valid, 0) << serial;
+    return std::ranges::count_if(result.events, [](const auto& e) { return e.text.find("is stale") != std::string::npos; });
+  };
+  EXPECT_EQ(newRooms(0), 0);
+  EXPECT_EQ(newRooms(15), 1);
+  std::filesystem::remove(path);
 }
 
 // What a host is handed while a controller is waved around and hidden: no frame-to-

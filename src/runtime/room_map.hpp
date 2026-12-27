@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "lh/optical.hpp"
@@ -40,6 +41,7 @@ struct RoomBase {
   bool solved = false;            // pose owned by the room solver (no filter blending)
   bool relearn = false;           // bumped this session: the next confident solve is taken whole
   uint32_t epoch = 0;             // bumps each time the base is re-placed (moved, knocked): devices resync
+  std::optional<Eigen::Vector3d> gravity;   // origin: its accelerometer when it was placed
   int levelSamples = 0;           // origin: device tilt estimates averaged into the room's level (RefineOriginTilt)
 };
 
@@ -48,6 +50,7 @@ struct Room {
   std::string source;             // "lh" or "steamvr"
   std::map<uint32_t, RoomBase> bases;
   double updated = 0;             // unix seconds, for choosing between rooms
+  bool stale = false;             // its origin was moved: kept, not chosen again
   // Device model scales (lighthouse_scale.json, as the stock driver applies them) the room was
   // learned with: 0 = before openhouse applied them. kModelScale bumps when they change.
   static constexpr int kModelScale = 1;
@@ -116,7 +119,8 @@ class RoomMap {
   // before any of them is lit. Each with whether it's a 2.0 station (false: 1.0 or not known).
   std::vector<std::pair<uint32_t, bool>> LatestRoomBases() const {
     const Room* room = active_ >= 0 ? &rooms_[size_t(active_)] : nullptr;
-    for (const auto& r : rooms_) if (!room || r.updated > room->updated) room = active_ >= 0 ? room : &r;
+    for (const auto& r : rooms_)
+      if (active_ < 0 && !r.bases.empty() && (!room || r.updated > room->updated)) room = &r;
     std::vector<std::pair<uint32_t, bool>> out;
     if (!room) return out;
     for (const auto& [serial, b] : room->bases) {
@@ -156,6 +160,7 @@ class RoomMap {
   void Advance(double time);
   bool RefineOriginTilt(uint32_t serial, const std::array<double, 2>& tilt, double tiltVariance, double time = 0);
   uint32_t Origin() const;
+  bool TakeNewRoom() { return std::exchange(newRoom_, false); }   // a stale room was just replaced
   // A base was knocked (its accelerometer turned, or the solves say so): its pose is
   // relearned from fresh keyframes. The origin is relearned against another placed
   // base (OriginGauge), so the room, and what devices report in it, stay put.
@@ -207,7 +212,7 @@ class RoomMap {
   void Log(std::string text) { logs_.push_back(std::move(text)); }
   // The origin seen for the first time this session: the room re-levelled from its
   // accelerometer if the stored level disagrees, the others relearned if it was reset
-  bool LevelOrigin(Room& room, RoomBase& origin, const BaseDynamicState& dynamic);  // true: room stale
+  bool LevelOrigin(Room& room, RoomBase& origin, const BaseDynamicState& dynamic, const Eigen::Vector3d* saved);  // true: room stale
   static void Suspect(RoomBase& base);
   void Loosen(RoomBase& base);
   void CheckAccel(uint32_t serial, const BaseDynamicState& dynamic, const Eigen::Vector3d* saved = nullptr);
@@ -233,6 +238,12 @@ class RoomMap {
   std::vector<std::string> logs_;
   std::vector<uint32_t> relearned_;
   bool frozen_ = false;
+  bool startedOver_ = false, newRoom_ = false;   // the active room replaces a stale one; TakeNewRoom
+  std::map<uint32_t, Eigen::Vector3d> savedGravity_;
+  std::optional<Eigen::Vector3d> LiveGravity(uint32_t serial) const;
+  std::set<uint32_t> heard_;   // bases whose own light named them this session, not a recalled channel
+  const Room& AddRoom();
+  void StartNewRoom();
   std::optional<Eigen::Matrix3d> levelTarget_;  // where RefineOriginTilt is turning the room
   double levelTargetAt_ = std::numeric_limits<double>::quiet_NaN();  // when it was last set
   double levelSampleAt_ = std::numeric_limits<double>::quiet_NaN();  // when an estimate was last averaged in
