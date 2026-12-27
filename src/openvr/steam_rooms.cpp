@@ -126,4 +126,32 @@ bool WriteUniverse(const std::string& path, const std::string& id, const std::ve
   }
 }
 
+uint64_t LoadLastUniverse(const std::string& path) {
+  std::string text;
+  if (!ReadText(path, &text)) return 0;
+  const json j = json::parse(text, nullptr, false);
+  if (!j.is_object() || !j.contains("universe") || !j.at("universe").is_number_unsigned()) return 0;
+  return j.at("universe").get<uint64_t>();
+}
+
+bool SaveLastUniverse(const std::string& path, uint64_t universe) {
+  try {
+    namespace fs = std::filesystem;
+    const fs::path target = fs::u8path(path);
+    std::error_code ec;
+    fs::create_directories(target.parent_path(), ec);
+    const fs::path temp = fs::u8path(path + ".tmp");
+    {
+      std::ofstream out(temp, std::ios::binary);
+      out << json{{"universe", universe}}.dump(1) << "\n";
+      out.close();
+      if (!out) return false;
+    }
+    platform::ReplaceFile(temp, target);
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 }  // namespace lh::openvr

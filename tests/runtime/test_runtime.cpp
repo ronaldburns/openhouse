@@ -706,6 +706,37 @@ TEST(RoomMap, LockedBaseMovesOnlyWhenBumped) {
   EXPECT_NEAR(room.Base(2)->worldFromBase.translation().x(), away.translation().x(), 1e-6);
 }
 
+// A locked base saved 0.6 deg off, every keyframe still fitting: too far for a refinement and too little for a move,
+// it stayed wrong for good. Solves running from two devices take it there, in glides; one device or one solve don't.
+TEST(RoomMap, LockedBaseALittleOffIsRefined) {
+  const auto off = [](const RoomMap& r, const Eigen::Isometry3d& to) {
+    return Eigen::AngleAxisd(r.Base(2)->worldFromBase.rotation().transpose() * to.rotation()).angle() * lh::kDegreesPerRadian;
+  };
+  RoomMap room;
+  room.OnBaseSeen(Config(1), {});
+  ASSERT_TRUE(room.EstablishOrigin(1, {0.0, 0.0}, 1e-6));
+  room.OnBaseSeen(Config(2), {});
+  const Eigen::Isometry3d at = Pose(3, 0.5, -2, 40), right = Eigen::Translation3d(0.005, 0, 0) * Pose(3, 0.5, -2, 40.6);
+  const Eigen::Isometry3d knocked = Pose(3, 0.5, -2, 44);
+  room.ApplySolved(2, at, 1e-6, 1e-7, 150, 1e-4);
+  ASSERT_TRUE(RoomMap::Locked(*room.Base(2)));
+  double t = 1;
+  const auto settle = [&] { for (int i = 0; i < 200; ++i) room.Advance(t += 0.05); };
+  for (int i = 0; i < 10; ++i) room.ApplySolved(2, right, 1e-6, 1e-7, 150, 1e-4, 50, 1);  // one device
+  for (int i = 0; i < 10; ++i) room.ApplySolved(2, knocked, 1e-6, 1e-7, 150, 1e-4, 50, 2);  // 4 deg: a move, not this
+  room.ApplySolved(2, right, 1e-6, 1e-7, 150, 1e-4, 50, 2);
+  room.ApplySolved(2, right, 1e-6, 1e-7, 150, 1e-4, 50, 2);
+  settle();
+  EXPECT_TRUE(room.Base(2)->worldFromBase.isApprox(at, 1e-9));
+  for (int i = 0; i < 60; ++i) {
+    room.ApplySolved(2, right, 1e-6, 1e-7, 150, 1e-4, 50, 2);
+    settle();
+    EXPECT_TRUE(RoomMap::Locked(*room.Base(2)));
+  }
+  EXPECT_LT(off(room, right), 0.1);
+  EXPECT_NEAR(room.Base(2)->worldFromBase.translation().x(), right.translation().x(), 0.002);
+}
+
 // A base's gravity at the first start of a day differs a little from the one saved warm the session
 // before (standby, temperature): 1.3 deg re-learned a base at every first start. A real turn while
 // nothing ran still counts, and within a session the tight threshold still applies.

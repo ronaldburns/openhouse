@@ -43,4 +43,9 @@ struct UniverseBase {
 bool WriteUniverse(const std::string& path, const std::string& id, const std::vector<UniverseBase>& bases,
                    std::string* error);
 
+// The universe the devices were last in (0: none saved), kept between sessions at `path`: reported from the
+// start, before a base station is seen (StartUniverse in the driver).
+uint64_t LoadLastUniverse(const std::string& path);
+bool SaveLastUniverse(const std::string& path, uint64_t universe);
+
 }  // namespace lh::openvr

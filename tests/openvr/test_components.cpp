@@ -863,6 +863,21 @@ TEST(SteamRooms, ReadsChaperoneUniverses) {
   EXPECT_TRUE(lh::openvr::ChaperoneUniverses(path).empty());
 }
 
+TEST(SteamRooms, KeepsTheLastUniverseBetweenSessions) {
+  const auto dir = std::filesystem::temp_directory_path() / ("lh-test-lastroom-" + std::to_string(lh::platform::ProcessId()));
+  const auto path = (dir / "lastroom.json").string();
+  EXPECT_EQ(lh::openvr::LoadLastUniverse(path), 0u);  // none yet
+  ASSERT_TRUE(lh::openvr::SaveLastUniverse(path, 1797728826));
+  EXPECT_EQ(lh::openvr::LoadLastUniverse(path), 1797728826u);
+  ASSERT_TRUE(lh::openvr::SaveLastUniverse(path, 42));  // moved to another room
+  EXPECT_EQ(lh::openvr::LoadLastUniverse(path), 42u);
+  { std::ofstream f(path); f << "{not json"; }
+  EXPECT_EQ(lh::openvr::LoadLastUniverse(path), 0u);
+  { std::ofstream f(path); f << R"({"universe": "42"})"; }
+  EXPECT_EQ(lh::openvr::LoadLastUniverse(path), 0u);
+  std::filesystem::remove_all(dir);
+}
+
 // A tracker or controller on a charging cable shows up on USB while off, so plugging it in doesn't
 // start SteamVR; a headset (the Bigscreen Beyond is the same 28de:2300 as a Vive tracker) or a device SteamVR
 // has no config for does. Configs as SteamVR caches them (config/lighthouse/<serial>/config.json).

@@ -697,6 +697,7 @@ namespace {
 constexpr double kMoveFloor = 0.05;                     // m: closer than this is never a move
 constexpr double kMoveRotFloor = 0.5 * kRadiansPerDegree;
 constexpr double kMoveSigmas = 5.0;
+constexpr double kLockedTurnMax = 3 * kRadiansPerDegree;  // LightMovedLockedBase's kBigTurn: past it the base moved
 constexpr double kRelearnVariance = 3 * 0.02 * 0.02;    // a solve this confident re-places a bumped base
 constexpr double kBumpRad = 1.2 * kRadiansPerDegree; // accelerometer turn: 2-3 counts of its 1/127
 // Against the gravity saved by an earlier session: the reference followed the base's thermal drift
@@ -888,8 +889,20 @@ void RoomMap::ApplySolved(uint32_t serial, const Eigen::Isometry3d& pose, double
   // view (or plenty of keyframes): a well-placed one barely moves, a loosely locked one
   // settles toward where the room's light puts it, over this session and the next.
   const bool locked = Locked(b);
-  if (locked && (fresh == 0 || (devices < 2 && keyframes < 80) || FarOff(serial, pose, pv, rv))) return;
-  if (!locked) {
+  if (locked && (fresh == 0 || (devices < 2 && keyframes < 80))) return;
+  if (locked) {
+    // Turned past what FarOff allows, but less than LightMovedLockedBase calls a move by itself: with every keyframe
+    // still fitting (none rejected), neither took it and the base stayed wrong for good, 0.5-0.7 deg and 9 mm off
+    // (two controllers held together swam 1-2 cm apart as they turned). Several solves running, from more than one
+    // device, refine it as any other.
+    if (FarOff(serial, pose, pv, rv)) {
+      const bool small = dp <= kMoveFloor && dr <= kLockedTurnMax;
+      b.farSolves = small && devices >= 2 ? b.farSolves + 1 : 0;
+      if (b.farSolves < 3) return;
+    } else {
+      b.farSolves = 0;
+    }
+  } else {
   if (place) {
     b.worldFromBase = pose;
     solvedTarget_.erase(serial);

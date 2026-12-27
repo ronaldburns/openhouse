@@ -16,6 +16,7 @@ Settings are in `~/.config/lh/` on Linux and `%APPDATA%\lh\` on Windows.
 |---|---|
 | `roommap.json` | Delete it to learn the room from scratch. You can delete it while openhouse is running too, it notices and starts learning again right away (same as **Reset room** in openhouse-overlay) |
 | `hostframe.json` | Where your play area is anchored. Delete it to re-anchor |
+| `lastroom.json` | The room you were last in, so SteamVR starts in it |
 | `settings.json` | openhouse's settings, see below |
 | `tracker_roles.json` | Each tracker's body role, see [tracker roles](#tracker-roles) |
 | `language.txt` | The language the apps use (`en`, `tr`, `ja`, `zh-Hans`, `ru`, `ko`). Delete it to go back to your system's language |
