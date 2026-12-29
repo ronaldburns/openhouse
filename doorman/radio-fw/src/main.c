@@ -24,6 +24,7 @@ static void addr_check(void);
 #define DMC_YIELD() addr_check()                           /* the codec checks for POLLs between fields */
 #include "doorman_codec.h"
 #ifdef DML_IDX
+#include "doorman_flood.h"
 #include "doorman_lh2p.h"                                  /* batches: the nRF52 radios have the RAM for it */
 #define DLG_YIELD() addr_check()
 #include "doorman_lh2gen.h"                                /* test load: a synthetic LH2 device (air op 'G') */
@@ -1153,6 +1154,15 @@ static void link_from_lpc(const uint8_t *f, uint8_t n)
   if (f[0] == 'P' && board_answer(f, n)) return;           /* the radio's own read: linked or not, never sent on */
 #endif
   if (!link_up) return;                                    /* like HTC: data only while connected */
+#if defined(DML_IDX) && !defined(DML_FAKE)
+  static dmf_t flood;
+  static uint8_t lit[57];
+  if (dmc_is_lh1(f, n)) {                                  /* light, without a sensor gone bad (doorman_flood.h) */
+    n = (uint8_t)dmf_filter(&flood, f, n, lit, now_us());
+    if (!n) return;
+    f = lit;
+  }
+#endif
   uplink_push(f, n);
 }
 #ifdef DML_IDX

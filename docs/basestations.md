@@ -36,7 +36,7 @@ lhbs is a custom open source firmware for HTC 1.0 basestations. It implements th
 
 ### Flashing
 
-In the installer, go to **Flash Firmware > 1.0 Base Stations**. You need a micro USB cable.
+In the installer, go to **Flash Firmware > lhbs (1.0 Base Stations)**. You need a micro USB cable.
 
 <img src="../images/installer-base-station.png" alt="Flashing lhbs" width="640">
 

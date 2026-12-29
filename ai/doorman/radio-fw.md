@@ -183,6 +183,19 @@ controller rebooted.
   later than the cycle each POLL announces; try it again with air `W` before turning it back on.
 * `doorman/tools/wm3_power.py` samples the current, `wm3_console.py` runs console lines; both `--via doorman|watchman`.
 
+## A light sensor gone bad (Index family, radio 0x6A000040)
+
+One sensor of a Tundra sent up to 4900 pulses a second, 1-3 us wide and 5-25 us apart (seen on two devices, sensor 0
+both times). Its queue filled: IMU p90 41 ms late against 13, and it kept losing tracking. The radio leaves such a
+sensor out of the `q` frames before the queue and the codec (`doorman/common/doorman_flood.h`): over 200 pulses within
+100 us of the sensor's previous one, in each of two 250 ms windows, and back after 10 calm seconds. Not when more than
+two other sensors have as many: then it's the light.
+
+* Over 110 recordings (339 devices in them) it takes out those sensors and no other, H mode's bursts included.
+* Light the main MCU loses before the radio stays lost: most of what was missing in the report.
+* Only LH1 light has records per sensor to take out. Not in the HTC radios: their RAM is nearly full.
+* `make -C doorman/test check` runs `flood_test`.
+
 ## Standby (Tracker 1.0, radio 0x0A00002F)
 The exchange with the dongle is in `protocol.md`. `standby_run()` never returns, it ends in a restart:
 * SPI slave, radio, TIMER0 and the crystal off; RTC1 (on the LFCLK the watchdog already uses) wakes it every 2 s to feed

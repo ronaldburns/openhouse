@@ -982,6 +982,7 @@ void Ui::StartAsked(double now) {
     if (slot < 0 && rep < 0 && want != v.state.serial) continue;
     options_.device.clear();
     selected_ = Key(v); autoSelected_ = false;
+    if (rep >= 0 && v.state.autoReps[size_t(rep)].paired == 1) return;   // another PC's dongle
     if (v.firmwareOld && v.canUpdateHere) { if (!runs_[v.state.serial].active) StartRun(v, false); return; }
     if (slot >= 0) {
       Run& run = runs_[v.state.serial];
@@ -1018,7 +1019,8 @@ void Ui::StartRepeater(const DongleView& v, int k, const std::string& serial) {
 }
 
 // The repeaters of v that can be updated over the air now: older than the package, not plugged in here (USB is
-// the way then), 0x0035+ on both ends, not started yet. Started; how many.
+// the way then), 0x0035+ on both ends, no devices of its own (it would be another PC's dongle), not started yet.
+// Started; how many.
 int Ui::StartOldRepeaters(const DongleView& v) {
   const fs::path dongleDir = PackageFolder("dongle");
   const uint16_t packaged = dongleDir.empty() ? 0 : lh::dongle_firmware::PackageVersion(dongleDir);
@@ -1027,7 +1029,7 @@ int Ui::StartOldRepeaters(const DongleView& v) {
   for (int k = 0; k < dongle::kMaxRepeaters; ++k) {
     if (!((st.autoMask >> k) & 1)) continue;
     const auto& r = st.autoReps[size_t(k)];
-    if (r.serial.empty() || !packaged || !r.firmware || r.firmware >= packaged) continue;
+    if (r.serial.empty() || r.paired == 1 || !packaged || !r.firmware || r.firmware >= packaged) continue;
     if (st.firmware < 0x0035 || r.firmware < 0x0035) continue;
     bool onUsb = false;
     for (const auto& o : views_) onUsb |= o.state.serial.find(r.serial) != std::string::npos;
@@ -1074,13 +1076,14 @@ void Ui::DrawRepeaters(const DongleView& v, float width) {
     else if (j.state == "done") c = kGood, state = TR("Updated, restarting");
     else if (j.state == "failed") c = kBad, state = lh::i18n::Fmt(TR("Update failed: %s"), j.error.c_str());
     else if (!old) state = TR("Up to date");
+    else if (r->paired == 1 && !onUsb) c = kInfo, state = TR("Has its own devices, update it over USB");
     else if (onUsb) state = TR("Update available: update it on its own page");
     else if (!air) state = TR("Update available: plug it in here to update it");
     else state = TR("Update available");
     ImGui::PushID("repeater");   // (apart from the device cards, which use the slot number)
     ImGui::PushID(k);
     CardBegin(width);
-    const bool button = old && air && !onUsb && j.state != "sending" && j.state != "done";
+    const bool button = old && air && !onUsb && r->paired != 1 && j.state != "sending" && j.state != "done";
     CardLine(c, lh::i18n::Fmt(TR("Repeater %s"), dongle::ShortSerial(r->serial).c_str()), r->firmware ? Hex4(r->firmware) : "", button ? "" : state);
     if (button) {
       ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(TR("Update")).x - ImGui::GetStyle().FramePadding.x * 2);
